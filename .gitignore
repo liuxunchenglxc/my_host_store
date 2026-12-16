@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+public/*.min.js
+public/*.min.css
+.DS_Store
+*.log
+data
+store
