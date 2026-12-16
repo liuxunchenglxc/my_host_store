@@ -174,7 +174,7 @@ async function saveFile(
   }
 }
 
-async function handleRequest(request: Request): Promise<Response> {
+export async function handleRequest(request: Request): Promise<Response> {
   const url = new URL(request.url);
 
   // Route validation.
@@ -399,12 +399,13 @@ await Deno.mkdir(STORE_DIR, {
   mode: 0o700,
 });
 
-console.log(`Store API listening on 0.0.0.0:${PORT}`);
-
-Deno.serve(
-  {
-    hostname: "0.0.0.0",
-    port: PORT,
-  },
-  handleRequest,
-);
+if (import.meta.main) {
+  console.log(`Store API listening on 0.0.0.0:${PORT}`);
+  Deno.serve(
+    {
+      hostname: "0.0.0.0",
+      port: PORT,
+    },
+    handleRequest,
+  );
+}
