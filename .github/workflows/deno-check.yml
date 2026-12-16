@@ -1,0 +1,27 @@
+name: PersonalStorage checks
+
+on:
+  push:
+    branches: [main, refactor/atomic-etag-writes]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  typecheck:
+    name: Type-check PersonalStorage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+
+      - name: Type-check
+        run: deno check main.ts
