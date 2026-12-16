@@ -31,7 +31,10 @@ function jsonResponse(
 }
 
 async function etagFor(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  // Copy into an ArrayBuffer-backed view for Web Crypto's BufferSource type.
+  const input = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(input).set(bytes);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
   return `"${Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")}"`;
 }
 
