@@ -2,7 +2,7 @@ name: PersonalStorage checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, refactor/atomic-etag-writes]
   pull_request:
   workflow_dispatch:
 
