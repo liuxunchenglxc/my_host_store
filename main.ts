@@ -10,18 +10,44 @@ if (!STORE_TOKEN) {
 }
 
 const encoder = new TextEncoder();
+const writeQueues = new Map<string, Promise<void>>();
 
 class BodyTooLargeError extends Error { }
 
-function jsonResponse(data: unknown, status = 200): Response {
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders: HeadersInit = {},
+): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
+      ...extraHeaders,
     },
   });
+}
+
+async function etagFor(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return `"${Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")}"`;
+}
+
+async function withFileLock<T>(filename: string, operation: () => Promise<T>): Promise<T> {
+  const previous = writeQueues.get(filename) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const tail = previous.then(() => gate);
+  writeQueues.set(filename, tail);
+  await previous;
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (writeQueues.get(filename) === tail) writeQueues.delete(filename);
+  }
 }
 
 // Constant-time style token comparison.
@@ -192,37 +218,27 @@ async function handleRequest(request: Request): Promise<Response> {
 
   const filePath = `${STORE_DIR}/${filename}`;
 
-  // DELETE: Remove file.
+  // DELETE: Remove a file under the same per-file lock used by conditional writes.
   if (request.method === "DELETE") {
-    try {
-      await Deno.remove(filePath);
-
-      return jsonResponse({
-        ok: true,
-        filename,
-        deleted: true,
-      });
-    } catch (error) {
-      if (error instanceof Deno.errors.NotFound) {
-        return jsonResponse(
-          { error: "File Not Found" },
-          404,
-        );
+    return await withFileLock(filename, async () => {
+      try {
+        await Deno.remove(filePath);
+        return jsonResponse({ ok: true, filename, deleted: true });
+      } catch (error) {
+        if (error instanceof Deno.errors.NotFound) {
+          return jsonResponse({ error: "File Not Found" }, 404);
+        }
+        console.error("File delete error:", error);
+        return jsonResponse({ error: "Internal Server Error" }, 500);
       }
-
-      console.error("File delete error:", error);
-
-      return jsonResponse(
-        { error: "Internal Server Error" },
-        500,
-      );
-    }
+    });
   }
 
   // GET: Read file.
   if (request.method === "GET") {
     try {
       const content = await Deno.readFile(filePath);
+      const etag = await etagFor(content);
 
       return new Response(content, {
         status: 200,
@@ -230,6 +246,7 @@ async function handleRequest(request: Request): Promise<Response> {
           "Content-Type": "text/plain; charset=utf-8",
           "Cache-Control": "no-store",
           "X-Content-Type-Options": "nosniff",
+          "ETag": etag,
         },
       });
     } catch (error) {
@@ -317,22 +334,60 @@ async function handleRequest(request: Request): Promise<Response> {
     content = bodyText;
   }
 
-  try {
-    await saveFile(filename, content);
-
-    return jsonResponse({
-      ok: true,
-      filename,
-      bytes: encoder.encode(content).byteLength,
-    });
-  } catch (error) {
-    console.error("File write error:", error);
-
-    return jsonResponse(
-      { error: "Internal Server Error" },
-      500,
-    );
+  const ifMatch = request.headers.get("if-match");
+  const ifNoneMatch = request.headers.get("if-none-match");
+  if (ifMatch && ifNoneMatch) {
+    return jsonResponse({ error: "Use only one conditional write header" }, 400);
   }
+  if (ifNoneMatch && ifNoneMatch !== "*") {
+    return jsonResponse({ error: "If-None-Match only supports '*'" }, 400);
+  }
+
+  return await withFileLock(filename, async () => {
+    let current: Uint8Array | null = null;
+    try {
+      current = await Deno.readFile(filePath);
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+
+    const currentEtag = current ? await etagFor(current) : null;
+    if (ifMatch !== null) {
+      const matches = current !== null && (ifMatch === "*" || ifMatch === currentEtag);
+      if (!matches) {
+        return jsonResponse(
+          { error: "Precondition Failed", reason: "File version does not match If-Match" },
+          412,
+          currentEtag ? { "ETag": currentEtag } : {},
+        );
+      }
+    }
+    if (ifNoneMatch === "*" && current !== null) {
+      return jsonResponse(
+        { error: "Precondition Failed", reason: "File already exists" },
+        412,
+        currentEtag ? { "ETag": currentEtag } : {},
+      );
+    }
+
+    try {
+      await saveFile(filename, content);
+      const savedBytes = encoder.encode(content);
+      const etag = await etagFor(savedBytes);
+      return jsonResponse(
+        {
+          ok: true,
+          filename,
+          bytes: savedBytes.byteLength,
+        },
+        200,
+        { "ETag": etag },
+      );
+    } catch (error) {
+      console.error("File write error:", error);
+      return jsonResponse({ error: "Internal Server Error" }, 500);
+    }
+  });
 }
 
 // Initialize storage directory.
