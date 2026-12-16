@@ -1,6 +1,6 @@
 
 const PORT = 8400;
-const STORE_DIR = "./store";
+const STORE_DIR = Deno.env.get("STORE_DIR") || "./store";
 const MAX_BODY_BYTES = 128 * 1024 * 1024; // 128 MiB
 
 const STORE_TOKEN = Deno.env.get("STORE_TOKEN");
